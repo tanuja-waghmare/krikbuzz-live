@@ -1,8 +1,11 @@
 
 import { useEffect, useRef, useState } from "react";
 
-const API = "http://localhost:3000/api";
-const WS = "ws://localhost:3000/ws";
+const API =
+  import.meta.env.VITE_API_URL ?? "http://localhost:3000/api";
+
+const WS =
+  import.meta.env.VITE_WS_URL ?? "ws://localhost:3000/ws";
 
 type ChatMessage = {
   id: string;
