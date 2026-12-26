@@ -1,0 +1,292 @@
+
+import { useEffect, useRef, useState } from "react";
+
+const API = "http://localhost:3000/api";
+const WS = "ws://localhost:3000/ws";
+
+type ChatMessage = {
+  id: string;
+  userId: string;
+  name: string;
+  text: string;
+  createdAt: string;
+};
+
+type ChatPanelProps = {
+  matchId: string;
+  token: string;
+  userId: string;
+  userName: string;
+};
+
+function ChatPanel({
+  matchId,
+  token,
+  userId,
+  userName,
+}: ChatPanelProps) {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [connection, setConnection] = useState("Connecting");
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Automatically scroll to the newest message.
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "end",
+    });
+  }, [messages]);
+
+  // WebSocket connection with automatic reconnection.
+  useEffect(() => {
+    let active = true;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout>;
+    let reconnectDelay = 1000;
+
+    setMessages([]);
+    setConnection("Connecting");
+
+    function connect() {
+      if (!active) return;
+
+      socket = new WebSocket(
+        `${WS}?matchId=${encodeURIComponent(matchId)}&since=0`
+      );
+
+      socket.onopen = () => {
+        if (!active) return;
+
+        setConnection("Connected");
+        reconnectDelay = 1000;
+      };
+
+      socket.onmessage = (event) => {
+        if (!active) return;
+
+        try {
+          const data = JSON.parse(event.data);
+
+          if (data.type !== "chat") return;
+
+          const newMessage: ChatMessage = {
+            id: data.id,
+            userId: data.userId,
+            name: data.name,
+            text: data.text,
+            createdAt: data.createdAt,
+          };
+
+          setMessages((previous) => {
+            if (previous.some((item) => item.id === newMessage.id)) {
+              return previous;
+            }
+
+            return [...previous, newMessage].slice(-100);
+          });
+        } catch {
+          console.error("Could not process chat message.");
+        }
+      };
+
+      socket.onerror = () => {
+        socket?.close();
+      };
+
+      socket.onclose = () => {
+        if (!active) return;
+
+        setConnection("Reconnecting");
+
+        reconnectTimer = setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+      };
+    }
+
+    connect();
+
+    return () => {
+      active = false;
+      clearTimeout(reconnectTimer);
+      socket?.close();
+    };
+  }, [matchId]);
+
+  async function sendMessage(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const text = message.trim();
+
+    if (!text || loading) return;
+
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch(`${API}/matches/${matchId}/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ text }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        if (response.status === 422) {
+          throw new Error("Your message was blocked by AI moderation.");
+        }
+
+        if (response.status === 429) {
+          throw new Error("Message limit reached. Wait a few seconds.");
+        }
+
+        if (response.status === 503) {
+          throw new Error("AI moderation is temporarily unavailable.");
+        }
+
+        throw new Error(data.error ?? "Could not send message.");
+      }
+
+      const sentMessage: ChatMessage = {
+        id: data.message.id,
+        userId: data.message.userId,
+        name: data.message.user?.name ?? userName,
+        text: data.message.text,
+        createdAt: data.message.createdAt,
+      };
+
+      setMessages((previous) => {
+        if (previous.some((item) => item.id === sentMessage.id)) {
+          return previous;
+        }
+
+        return [...previous, sentMessage].slice(-100);
+      });
+
+      setMessage("");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Something went wrong."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const isConnected = connection === "Connected";
+
+  return (
+    <section className="card chat-card">
+      <div className="chat-heading">
+        <div>
+          <span className="chat-eyebrow">COMMUNITY</span>
+          <h2 className="card-title">Fan chat</h2>
+          <p className="muted">
+            Share your reactions with other cricket fans.
+          </p>
+        </div>
+
+        <div className={`chat-status ${isConnected ? "online" : ""}`}>
+          <span className="chat-status-dot" />
+          {connection}
+        </div>
+      </div>
+
+      <div
+        className="chat-messages"
+        aria-label="Match chat messages"
+        aria-live="polite"
+        aria-relevant="additions"
+      >
+        {messages.length === 0 ? (
+          <div className="chat-empty">
+            <div className="chat-empty-icon">💬</div>
+            <strong>No messages yet</strong>
+            <p>Be the first fan to start the conversation!</p>
+          </div>
+        ) : (
+          messages.map((item) => {
+            const isOwnMessage = item.userId === userId;
+
+            return (
+              <div
+                className={`chat-message ${
+                  isOwnMessage ? "own-message" : "other-message"
+                }`}
+                key={item.id}
+              >
+                <div className="chat-avatar">
+                  {isOwnMessage
+                    ? userName.charAt(0).toUpperCase()
+                    : item.name.charAt(0).toUpperCase()}
+                </div>
+
+                <div className="chat-message-content">
+                  <div className="chat-message-meta">
+                    <strong>{isOwnMessage ? "You" : item.name}</strong>
+                    <span>
+                      {new Date(item.createdAt).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+
+                  <div className="chat-bubble">{item.text}</div>
+                </div>
+              </div>
+            );
+          })
+        )}
+
+        <div ref={messagesEndRef} />
+      </div>
+
+      {error && (
+        <div className="notice error chat-error" role="alert">
+          {error}
+        </div>
+      )}
+
+      <form className="chat-composer" onSubmit={sendMessage}>
+        <div className="chat-input-wrapper">
+          <textarea
+            id="chat-message"
+            value={message}
+            onChange={(event) => setMessage(event.target.value)}
+            placeholder="Share your match reaction..."
+            maxLength={500}
+            rows={2}
+            disabled={loading}
+            aria-label="Your chat message"
+          />
+
+          <span className="chat-character-count">
+            {message.length}/500
+          </span>
+        </div>
+
+        <button
+          type="submit"
+          className="btn btn-primary chat-send-button"
+          disabled={loading || !message.trim()}
+        >
+          {loading ? "Sending..." : "Send message →"}
+        </button>
+      </form>
+
+      <p className="chat-footer-note">
+        <span>🛡️</span> Messages are protected by AI moderation.
+      </p>
+    </section>
+  );
+}
+
+export default ChatPanel;
