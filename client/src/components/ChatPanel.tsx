@@ -31,10 +31,74 @@ function ChatPanel({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(true);
   const [error, setError] = useState("");
   const [connection, setConnection] = useState("Connecting");
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Add a message without creating duplicates.
+  function addMessage(newMessage: ChatMessage) {
+    setMessages((previous) => {
+      if (previous.some((item) => item.id === newMessage.id)) {
+        return previous;
+      }
+
+      return [...previous, newMessage].slice(-100);
+    });
+  }
+
+  // Load previously saved chat messages.
+  useEffect(() => {
+    let active = true;
+
+    async function loadChatHistory() {
+      setHistoryLoading(true);
+      setError("");
+
+      try {
+        const response = await fetch(
+          `${API}/matches/${matchId}/chat`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.error ?? "Unable to load chat history."
+          );
+        }
+
+        if (active) {
+          setMessages(data.messages ?? []);
+        }
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load chat history."
+          );
+        }
+      } finally {
+        if (active) {
+          setHistoryLoading(false);
+        }
+      }
+    }
+
+    setMessages([]);
+    loadChatHistory();
+
+    return () => {
+      active = false;
+    };
+  }, [matchId, token]);
 
   // Automatically scroll to the newest message.
   useEffect(() => {
@@ -51,7 +115,6 @@ function ChatPanel({
     let reconnectTimer: ReturnType<typeof setTimeout>;
     let reconnectDelay = 1000;
 
-    setMessages([]);
     setConnection("Connecting");
 
     function connect() {
@@ -84,13 +147,7 @@ function ChatPanel({
             createdAt: data.createdAt,
           };
 
-          setMessages((previous) => {
-            if (previous.some((item) => item.id === newMessage.id)) {
-              return previous;
-            }
-
-            return [...previous, newMessage].slice(-100);
-          });
+          addMessage(newMessage);
         } catch {
           console.error("Could not process chat message.");
         }
@@ -119,7 +176,9 @@ function ChatPanel({
     };
   }, [matchId]);
 
-  async function sendMessage(event: React.FormEvent<HTMLFormElement>) {
+  async function sendMessage(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
     event.preventDefault();
 
     const text = message.trim();
@@ -130,53 +189,59 @@ function ChatPanel({
     setError("");
 
     try {
-      const response = await fetch(`${API}/matches/${matchId}/chat`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ text }),
-      });
+      const response = await fetch(
+        `${API}/matches/${matchId}/chat`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ text }),
+        }
+      );
 
       const data = await response.json();
 
       if (!response.ok) {
         if (response.status === 422) {
-          throw new Error("Your message was blocked by AI moderation.");
+          throw new Error(
+            "Your message was blocked by AI moderation."
+          );
         }
 
         if (response.status === 429) {
-          throw new Error("Message limit reached. Wait a few seconds.");
+          throw new Error(
+            "Message limit reached. Wait a few seconds."
+          );
         }
 
         if (response.status === 503) {
-          throw new Error("AI moderation is temporarily unavailable.");
+          throw new Error(
+            "AI moderation is temporarily unavailable."
+          );
         }
 
-        throw new Error(data.error ?? "Could not send message.");
+        throw new Error(
+          data.error ?? "Could not send message."
+        );
       }
 
       const sentMessage: ChatMessage = {
         id: data.message.id,
         userId: data.message.userId,
-        name: data.message.user?.name ?? userName,
+        name: data.message.name ?? data.message.user?.name ?? userName,
         text: data.message.text,
         createdAt: data.message.createdAt,
       };
 
-      setMessages((previous) => {
-        if (previous.some((item) => item.id === sentMessage.id)) {
-          return previous;
-        }
-
-        return [...previous, sentMessage].slice(-100);
-      });
-
+      addMessage(sentMessage);
       setMessage("");
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Something went wrong."
+        err instanceof Error
+          ? err.message
+          : "Something went wrong."
       );
     } finally {
       setLoading(false);
@@ -208,7 +273,11 @@ function ChatPanel({
         aria-live="polite"
         aria-relevant="additions"
       >
-        {messages.length === 0 ? (
+        {historyLoading ? (
+          <div className="chat-empty">
+            <strong>Loading chat history...</strong>
+          </div>
+        ) : messages.length === 0 ? (
           <div className="chat-empty">
             <div className="chat-empty-icon">💬</div>
             <strong>No messages yet</strong>
@@ -221,28 +290,37 @@ function ChatPanel({
             return (
               <div
                 className={`chat-message ${
-                  isOwnMessage ? "own-message" : "other-message"
+                  isOwnMessage
+                    ? "own-message"
+                    : "other-message"
                 }`}
                 key={item.id}
               >
                 <div className="chat-avatar">
-                  {isOwnMessage
-                    ? userName.charAt(0).toUpperCase()
-                    : item.name.charAt(0).toUpperCase()}
+                  {(isOwnMessage ? userName : item.name)
+                    .charAt(0)
+                    .toUpperCase()}
                 </div>
 
                 <div className="chat-message-content">
                   <div className="chat-message-meta">
-                    <strong>{isOwnMessage ? "You" : item.name}</strong>
+                    <strong>
+                      {isOwnMessage ? "You" : item.name}
+                    </strong>
+
                     <span>
-                      {new Date(item.createdAt).toLocaleTimeString([], {
+                      {new Date(
+                        item.createdAt
+                      ).toLocaleTimeString([], {
                         hour: "2-digit",
                         minute: "2-digit",
                       })}
                     </span>
                   </div>
 
-                  <div className="chat-bubble">{item.text}</div>
+                  <div className="chat-bubble">
+                    {item.text}
+                  </div>
                 </div>
               </div>
             );
@@ -253,17 +331,25 @@ function ChatPanel({
       </div>
 
       {error && (
-        <div className="notice error chat-error" role="alert">
+        <div
+          className="notice error chat-error"
+          role="alert"
+        >
           {error}
         </div>
       )}
 
-      <form className="chat-composer" onSubmit={sendMessage}>
+      <form
+        className="chat-composer"
+        onSubmit={sendMessage}
+      >
         <div className="chat-input-wrapper">
           <textarea
             id="chat-message"
             value={message}
-            onChange={(event) => setMessage(event.target.value)}
+            onChange={(event) =>
+              setMessage(event.target.value)
+            }
             placeholder="Share your match reaction..."
             maxLength={500}
             rows={2}

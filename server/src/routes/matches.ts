@@ -336,6 +336,54 @@ const chatSchema = z.object({
   text: z.string().trim().min(1).max(500),
 });
 
+// Get previous chat messages
+router.get("/:id/chat", authenticateToken, async (req, res) => {
+  try {
+    const matchId = String(req.params.id);
+
+    const match = await prisma.match.findUnique({
+      where: { id: matchId },
+    });
+
+    if (!match) {
+      return res.status(404).json({
+        error: "Match not found",
+      });
+    }
+
+    const messages = await prisma.chatMessage.findMany({
+      where: { matchId },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+
+    const chatHistory = messages.reverse().map((item) => ({
+      id: item.id,
+      userId: item.userId,
+      name: item.user.name,
+      text: item.text,
+      createdAt: item.createdAt,
+    }));
+
+    return res.status(200).json({
+      messages: chatHistory,
+    });
+  } catch (error) {
+    console.error("Fetch chat history error:", error);
+    return res.status(500).json({
+      error: "Unable to fetch chat history",
+    });
+  }
+});
+
 // Send chat message
 router.post("/:id/chat", authenticateToken, async (req, res) => {
   const matchId = String(req.params.id);
@@ -376,17 +424,7 @@ router.post("/:id/chat", authenticateToken, async (req, res) => {
     recentMessages.push(now);
     chatRateLimits.set(userId, recentMessages);
 
-    let allowed: boolean;
-
-    try {
-      allowed = await moderateChatMessage(parsed.data.text);
-    } catch (error) {
-      console.error("Chat moderation failed:", error);
-
-      return res.status(503).json({
-        error: "Chat moderation is temporarily unavailable",
-      });
-    }
+    const allowed = await moderateChatMessage(parsed.data.text);
 
     if (!allowed) {
       return res.status(422).json({
@@ -607,7 +645,6 @@ router.get("/:id/summary", async (req, res) => {
     });
   } catch (error) {
     console.error("Match summary error:", error);
-
     return res.status(500).json({
       error: "Unable to generate match summary",
     });
@@ -697,7 +734,6 @@ router.post("/:id/ask", async (req, res) => {
     return res.status(200).json({ answer });
   } catch (error) {
     console.error("Ask the Match failed:", error);
-
     return res.status(503).json({
       error: "AI match assistant is temporarily unavailable",
     });
