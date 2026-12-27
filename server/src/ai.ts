@@ -19,6 +19,92 @@ function getGeminiClient(): GoogleGenAI {
 
 const MODEL = "gemini-2.5-flash";
 
+// Normalize text to catch simple attempts to bypass moderation.
+function normalizeModerationText(message: string): string {
+  return message
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/0/g, "o")
+    .replace(/1/g, "i")
+    .replace(/3/g, "e")
+    .replace(/4/g, "a")
+    .replace(/5/g, "s")
+    .replace(/7/g, "t")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/(.)\1{2,}/g, "$1$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Basic local moderation used only when Gemini is unavailable.
+// This is a limited fallback, not a complete hate-speech classifier.
+function localModerationFallback(message: string): boolean {
+  const normalized = normalizeModerationText(message);
+
+  if (!normalized) return false;
+
+  const blockedWords = [
+    "fuck",
+    "fucking",
+    "motherfucker",
+    "shit",
+    "bullshit",
+    "bitch",
+    "bastard",
+    "asshole",
+    "cunt",
+    "dickhead",
+    "slut",
+    "whore",
+    "retard",
+    "idiot",
+    "moron",
+    "dumbass",
+  ];
+
+  const blockedPhrases = [
+    "you are useless",
+    "you are worthless",
+    "you are disgusting",
+    "shut your mouth",
+    "go to hell",
+    "i hate you",
+    "go back to your country",
+    "you do not belong here",
+    "you dont belong here",
+  ];
+
+  for (const word of blockedWords) {
+    const pattern = new RegExp(`\\b${word}\\b`, "i");
+
+    if (pattern.test(normalized)) {
+      return false;
+    }
+  }
+
+  for (const phrase of blockedPhrases) {
+    if (normalized.includes(phrase)) {
+      return false;
+    }
+  }
+
+  // Detect direct or explicit threats.
+  const threatPatterns = [
+    /\b(i will|i am going to|im going to|we will)\s+(kill|hurt|beat|attack|shoot|stab)\b/,
+    /\b(kill|hurt|beat|attack|shoot|stab)\s+(you|your|him|her|them)\b/,
+    /\b(death threat|threaten to kill|threaten to hurt)\b/,
+  ];
+
+  for (const pattern of threatPatterns) {
+    if (pattern.test(normalized)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 // Safely extract the moderation result from Gemini's response.
 function parseModerationResponse(responseText: string): boolean {
   const cleaned = responseText
@@ -44,16 +130,16 @@ function parseModerationResponse(responseText: string): boolean {
   return parsed.allowed;
 }
 
-// AI chat moderation.
-// If Gemini fails, throw an error rather than automatically allowing a message.
+// AI chat moderation with a local fallback.
 export async function moderateChatMessage(
   message: string
 ): Promise<boolean> {
-  const ai = getGeminiClient();
+  try {
+    const ai = getGeminiClient();
 
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: `
+    const response = await ai.models.generateContent({
+      model: MODEL,
+      contents: `
 You are a strict cricket fan chat moderation classifier.
 
 Determine whether this message contains:
@@ -71,26 +157,34 @@ ${JSON.stringify(message)}
 
 Return JSON with one boolean field named "allowed".
 `,
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: "OBJECT",
-        properties: {
-          allowed: {
-            type: "BOOLEAN",
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            allowed: {
+              type: "BOOLEAN",
+            },
           },
+          required: ["allowed"],
         },
-        required: ["allowed"],
+        temperature: 0,
+        maxOutputTokens: 100,
+        thinkingConfig: {
+          thinkingBudget: 0,
+        },
       },
-      temperature: 0,
-      maxOutputTokens: 100,
-      thinkingConfig: {
-        thinkingBudget: 0,
-      },
-    },
-  });
+    });
 
-  return parseModerationResponse(response.text ?? "");
+    return parseModerationResponse(response.text ?? "");
+  } catch (error) {
+    console.error(
+      "Gemini moderation unavailable; using local moderation fallback:",
+      error
+    );
+
+    return localModerationFallback(message);
+  }
 }
 
 // Deterministic commentary fallback.
@@ -231,7 +325,11 @@ function createFallbackAskMatchAnswer(
     return `${matchData.matchName}: ${scoreText}`;
   }
 
-  if (/\b(recent|last over|last few balls|latest balls|last deliveries)\b/.test(normalizedQuestion)) {
+  if (
+    /\b(recent|last over|last few balls|latest balls|last deliveries)\b/.test(
+      normalizedQuestion
+    )
+  ) {
     if (recentBalls.length === 0) {
       return `${scoreText} No recent deliveries are recorded yet.`;
     }
@@ -260,7 +358,11 @@ function createFallbackAskMatchAnswer(
       `there were ${fours} four(s) and ${sixes} six(es). ${scoreText}`;
   }
 
-  if (/\b(performance|performing|batting|team|progress|match situation)\b/.test(normalizedQuestion)) {
+  if (
+    /\b(performance|performing|batting|team|progress|match situation)\b/.test(
+      normalizedQuestion
+    )
+  ) {
     return `${scoreText} The most recent ${recentBalls.length} recorded deliveries ` +
       `produced ${recentRuns} run(s), including ${wicketCount} wicket(s).`;
   }
