@@ -71,12 +71,48 @@ function getMatchCache(matchId: string): MatchCache | null {
   }
 }
 
+// Restore the saved user safely after a page refresh.
+function getSavedUser(): AuthUser | null {
+  try {
+    const saved = localStorage.getItem("krikbuzz-user");
+
+    if (!saved) return null;
+
+    const parsed = JSON.parse(saved) as AuthUser;
+
+    if (
+      !parsed.id ||
+      !parsed.name ||
+      !parsed.email ||
+      !["FAN", "ADMIN"].includes(parsed.role)
+    ) {
+      return null;
+    }
+
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function App() {
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [token, setToken] = useState<string | null>(() => {
+    return localStorage.getItem("krikbuzz-token");
+  });
+
+  const [user, setUser] = useState<AuthUser | null>(() => {
+    return getSavedUser();
+  });
 
   const [matches, setMatches] = useState<Match[]>([]);
-  const [matchId, setMatchId] = useState("demo-v2");
+
+  const [matchId, setMatchId] = useState(() => {
+    return (
+      localStorage.getItem("krikbuzz-selected-match") ||
+      "demo"
+    );
+  });
+
   const [score, setScore] = useState<InningsScore[]>([]);
   const [balls, setBalls] = useState<Ball[]>([]);
   const [loading, setLoading] = useState(true);
@@ -97,6 +133,12 @@ function App() {
     Math.floor(legalBalls / 6) +
     (legalBalls % 6 === 0 ? 0 : 1);
 
+  // Persist the selected match.
+  useEffect(() => {
+    localStorage.setItem("krikbuzz-selected-match", matchId);
+  }, [matchId]);
+
+  // Match loading and WebSocket connection.
   useEffect(() => {
     let active = true;
     let socket: WebSocket | null = null;
@@ -274,7 +316,6 @@ function App() {
     function connectWebSocket() {
       if (!active || !navigator.onLine) return;
 
-      // Prevent multiple simultaneous connections.
       if (
         socket &&
         socket.readyState !== WebSocket.CLOSED
@@ -366,7 +407,6 @@ function App() {
         };
 
         ws.onclose = () => {
-          // Ignore events belonging to an older socket.
           if (socket !== ws) return;
 
           socket = null;
@@ -403,7 +443,6 @@ function App() {
 
       setConnection("Reconnecting");
 
-      // Fetch the latest deliveries and scoreboard.
       await loadMatchData();
 
       if (!active) {
@@ -464,8 +503,6 @@ function App() {
         reconnectTimer = undefined;
       }
 
-      // Detach the old socket before closing it.
-      // This prevents its close event from affecting recovery.
       const oldSocket = socket;
       socket = null;
 
@@ -494,19 +531,31 @@ function App() {
     };
   }, [matchId]);
 
+  // Save authentication after successful login.
   function handleAuthSuccess(
     newToken: string,
     newUser: AuthUser
   ) {
+    localStorage.setItem("krikbuzz-token", newToken);
+    localStorage.setItem(
+      "krikbuzz-user",
+      JSON.stringify(newUser)
+    );
+
     setToken(newToken);
     setUser(newUser);
   }
 
+  // Clear authentication on logout.
   function handleLogout() {
+    localStorage.removeItem("krikbuzz-token");
+    localStorage.removeItem("krikbuzz-user");
+
     setToken(null);
     setUser(null);
   }
 
+  // If token or user is missing, show login.
   if (!user || !token) {
     return (
       <main className="app">
@@ -739,9 +788,16 @@ function App() {
                   id="match-selection"
                   name="matchId"
                   value={matchId}
-                  onChange={(event) =>
-                    setMatchId(event.target.value)
-                  }
+                  onChange={(event) => {
+                    const selectedId = event.target.value;
+
+                    localStorage.setItem(
+                      "krikbuzz-selected-match",
+                      selectedId
+                    );
+
+                    setMatchId(selectedId);
+                  }}
                   aria-label="Select match"
                 >
                   {matches.map((match) => (
