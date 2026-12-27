@@ -8,6 +8,7 @@ import { prisma } from "./db.js";
 
 const MAX_OVERS = 20;
 const MAX_WICKETS = 10;
+const ENDLESS_DEMO_ID = "demo";
 
 const buckets = ["0-5", "6-10", "11+"] as const;
 
@@ -150,23 +151,70 @@ export async function simulateBall(
       where: { id: matchId },
     });
 
-    if (!match || match.status === "COMPLETED") {
+    if (!match) {
       return false;
     }
 
-    const innings = 1;
+    const endlessDemo = matchId === ENDLESS_DEMO_ID;
 
-    const legalBalls = await prisma.ball.count({
-      where: { matchId, innings, legalDelivery: true },
+    // Normal matches stop once completed.
+    // The demo match is allowed to continue.
+    if (match.status === "COMPLETED" && !endlessDemo) {
+      return false;
+    }
+
+    // Sequence numbers remain global across all innings.
+    const lastBall = await prisma.ball.findFirst({
+      where: { matchId },
+      orderBy: { seq: "desc" },
     });
 
-    const currentWickets = await prisma.ball.count({
-      where: { matchId, innings, wicket: true },
+    let innings = lastBall?.innings ?? 1;
+
+    let legalBalls = await prisma.ball.count({
+      where: {
+        matchId,
+        innings,
+        legalDelivery: true,
+      },
     });
 
+    let currentWickets = await prisma.ball.count({
+      where: {
+        matchId,
+        innings,
+        wicket: true,
+      },
+    });
+
+    // Start a fresh innings when the previous demo innings ends.
     if (
-      legalBalls >= MAX_OVERS * 6 ||
-      currentWickets >= MAX_WICKETS
+      endlessDemo &&
+      (legalBalls >= MAX_OVERS * 6 ||
+        currentWickets >= MAX_WICKETS)
+    ) {
+      innings += 1;
+      legalBalls = 0;
+      currentWickets = 0;
+
+      console.log(
+        `Demo match: starting innings ${innings}.`
+      );
+    }
+
+    // The demo must always remain LIVE.
+    if (endlessDemo && match.status !== "LIVE") {
+      await prisma.match.update({
+        where: { id: matchId },
+        data: { status: "LIVE" },
+      });
+    }
+
+    // Preserve normal completion for non-demo matches.
+    if (
+      !endlessDemo &&
+      (legalBalls >= MAX_OVERS * 6 ||
+        currentWickets >= MAX_WICKETS)
     ) {
       await prisma.match.update({
         where: { id: matchId },
@@ -177,17 +225,11 @@ export async function simulateBall(
       return false;
     }
 
-    const lastBall = await prisma.ball.findFirst({
-      where: { matchId },
-      orderBy: { seq: "desc" },
-    });
-
     const seq = (lastBall?.seq ?? 0) + 1;
 
     const over = Math.floor(legalBalls / 6);
     const ballInOver = (legalBalls % 6) + 1;
 
-    // Do not suppress the 10th wicket.
     const delivery = generateDelivery();
 
     const ball = await prisma.ball.create({
@@ -204,12 +246,14 @@ export async function simulateBall(
       },
     });
 
+    // Broadcast immediately. AI must not block the live feed.
     broadcastBall(matchId, ball);
 
     console.log(
-      `Match ${matchId}: ${over + 1}.${ballInOver} saved, sequence ${seq}`
+      `Match ${matchId}: innings ${innings}, ${over + 1}.${ballInOver}, sequence ${seq}`
     );
 
+    // Generate commentary in the background.
     void (async () => {
       try {
         const commentary = await generateBallCommentary(ball);
@@ -224,7 +268,9 @@ export async function simulateBall(
           commentary,
         });
 
-        console.log(`AI commentary generated for sequence ${seq}`);
+        console.log(
+          `AI commentary generated for sequence ${seq}`
+        );
       } catch (error) {
         console.error(
           `Commentary failed for sequence ${seq}:`,
@@ -240,7 +286,8 @@ export async function simulateBall(
       currentWickets + (delivery.wicket ? 1 : 0);
 
     const overCompleted =
-      delivery.legalDelivery && nextLegalBalls % 6 === 0;
+      delivery.legalDelivery &&
+      nextLegalBalls % 6 === 0;
 
     const inningsCompleted =
       nextLegalBalls >= MAX_OVERS * 6 ||
@@ -251,12 +298,20 @@ export async function simulateBall(
     }
 
     if (inningsCompleted) {
+      console.log(
+        `Match ${matchId}: innings ${innings} completed.`
+      );
+
+      if (endlessDemo) {
+        // The next simulator iteration starts another innings.
+        return true;
+      }
+
       await prisma.match.update({
         where: { id: matchId },
         data: { status: "COMPLETED" },
       });
 
-      console.log(`Match ${matchId}: innings completed.`);
       return false;
     }
 
