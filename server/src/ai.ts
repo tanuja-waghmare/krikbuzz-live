@@ -94,7 +94,6 @@ Return JSON with one boolean field named "allowed".
 }
 
 // Deterministic commentary fallback.
-// This ensures every ball gets commentary even when Gemini is unavailable.
 function createFallbackCommentary(ball: {
   runs: number;
   extras: number;
@@ -130,7 +129,6 @@ function createFallbackCommentary(ball: {
 }
 
 // Limit Gemini commentary calls to approximately one every 15 seconds.
-// Other balls receive immediate deterministic commentary.
 let lastCommentaryRequestAt = 0;
 
 export async function generateBallCommentary(ball: {
@@ -148,7 +146,6 @@ export async function generateBallCommentary(ball: {
     return fallback;
   }
 
-  // Reserve the interval before making the request.
   lastCommentaryRequestAt = now;
 
   try {
@@ -177,13 +174,98 @@ Keep it under 20 words.
       },
     });
 
-    const commentary = response.text?.trim();
-
-    return commentary || fallback;
+    return response.text?.trim() || fallback;
   } catch (error) {
     console.error("AI commentary unavailable; using fallback:", error);
     return fallback;
   }
+}
+
+// Create a factual Ask the Match answer without using Gemini.
+function createFallbackAskMatchAnswer(
+  question: string,
+  matchData: {
+    matchName: string;
+    score: {
+      innings: number;
+      runs: number;
+      wickets: number;
+      overs: string;
+      runRate: number;
+    }[];
+    recentBalls: {
+      seq: number;
+      runs: number;
+      extras: number;
+      wicket: boolean;
+      commentary: string | null;
+    }[];
+  }
+): string {
+  const normalizedQuestion = question.toLowerCase();
+  const latestInnings = matchData.score[matchData.score.length - 1];
+
+  if (!latestInnings) {
+    return "There is no recorded scoreboard data available for this match yet.";
+  }
+
+  const scoreText =
+    `The latest recorded innings is ${latestInnings.runs}/${latestInnings.wickets} ` +
+    `in ${latestInnings.overs} overs, with a run rate of ${latestInnings.runRate.toFixed(2)}.`;
+
+  const recentBalls = [...matchData.recentBalls]
+    .sort((a, b) => a.seq - b.seq)
+    .slice(-6);
+
+  const wicketCount = recentBalls.filter((ball) => ball.wicket).length;
+  const recentRuns = recentBalls.reduce(
+    (total, ball) => total + ball.runs + ball.extras,
+    0
+  );
+
+  if (
+    /\b(score|scoring|runs|wickets|overs|run rate|current|how many)\b/.test(
+      normalizedQuestion
+    )
+  ) {
+    return `${matchData.matchName}: ${scoreText}`;
+  }
+
+  if (/\b(recent|last over|last few balls|latest balls|last deliveries)\b/.test(normalizedQuestion)) {
+    if (recentBalls.length === 0) {
+      return `${scoreText} No recent deliveries are recorded yet.`;
+    }
+
+    const moments = recentBalls
+      .map((ball) => {
+        if (ball.wicket) return `Wicket on delivery ${ball.seq}`;
+        if (ball.commentary) return ball.commentary;
+        return `${ball.runs + ball.extras} run(s) on delivery ${ball.seq}`;
+      })
+      .join(" ");
+
+    return `Recent match activity: ${moments} Current score: ${latestInnings.runs}/${latestInnings.wickets}.`;
+  }
+
+  if (/\b(wicket|out|dismissal)\b/.test(normalizedQuestion)) {
+    return `The latest recorded innings has ${latestInnings.wickets} wicket(s). ` +
+      `In the most recent ${recentBalls.length} recorded deliveries, ${wicketCount} wicket(s) fell.`;
+  }
+
+  if (/\b(boundar|four|six|maximum)\b/.test(normalizedQuestion)) {
+    const fours = recentBalls.filter((ball) => ball.runs === 4).length;
+    const sixes = recentBalls.filter((ball) => ball.runs === 6).length;
+
+    return `In the most recent ${recentBalls.length} recorded deliveries, ` +
+      `there were ${fours} four(s) and ${sixes} six(es). ${scoreText}`;
+  }
+
+  if (/\b(performance|performing|batting|team|progress|match situation)\b/.test(normalizedQuestion)) {
+    return `${scoreText} The most recent ${recentBalls.length} recorded deliveries ` +
+      `produced ${recentRuns} run(s), including ${wicketCount} wicket(s).`;
+  }
+
+  return "I don't have enough match data to answer that.";
 }
 
 // Ask the Match AI assistant.
@@ -207,11 +289,12 @@ export async function askMatchAI(
     }[];
   }
 ): Promise<string> {
-  const ai = getGeminiClient();
+  try {
+    const ai = getGeminiClient();
 
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: `
+    const response = await ai.models.generateContent({
+      model: MODEL,
+      contents: `
 You are Krikbuzz Live's cricket match assistant.
 
 Use ONLY the supplied match data.
@@ -233,15 +316,20 @@ ${question}
 
 Provide a concise, factual answer.
 `,
-  });
+    });
 
-  const answer = response.text?.trim();
+    const answer = response.text?.trim();
 
-  if (!answer) {
-    throw new Error("Gemini returned an empty answer");
+    if (!answer) {
+      throw new Error("Gemini returned an empty answer");
+    }
+
+    return answer;
+  } catch (error) {
+    console.error("Ask Match AI unavailable; using data fallback:", error);
+
+    return createFallbackAskMatchAnswer(question, matchData);
   }
-
-  return answer;
 }
 
 // Generate an AI-powered summary using stored match data.

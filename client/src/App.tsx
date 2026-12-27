@@ -71,7 +71,6 @@ function getMatchCache(matchId: string): MatchCache | null {
   }
 }
 
-// Restore the saved user safely after a page refresh.
 function getSavedUser(): AuthUser | null {
   try {
     const saved = localStorage.getItem("krikbuzz-user");
@@ -129,9 +128,18 @@ function App() {
   const legalBalls = currentScore?.legalBalls ?? 0;
   const currentInnings = currentScore?.innings ?? 1;
 
-  const currentOver =
-    Math.floor(legalBalls / 6) +
-    (legalBalls % 6 === 0 ? 0 : 1);
+  // Calculate the next prediction over from the latest delivery.
+  // The backend uses zero-based over numbers.
+  const currentInningsBalls = balls
+    .filter((ball) => ball.innings === currentInnings)
+    .sort((a, b) => a.seq - b.seq);
+
+  const latestBall =
+    currentInningsBalls[currentInningsBalls.length - 1];
+
+  const currentOver = latestBall
+    ? latestBall.over + 1
+    : 0;
 
   // Persist the selected match.
   useEffect(() => {
@@ -167,10 +175,7 @@ function App() {
           JSON.stringify(cache)
         );
       } catch (err) {
-        console.warn(
-          "Could not save offline match data.",
-          err
-        );
+        console.warn("Could not save offline match data.", err);
       }
     }
 
@@ -307,10 +312,7 @@ function App() {
         connectWebSocket();
       }, reconnectDelay);
 
-      reconnectDelay = Math.min(
-        reconnectDelay * 2,
-        10000
-      );
+      reconnectDelay = Math.min(reconnectDelay * 2, 10000);
     }
 
     function connectWebSocket() {
@@ -366,9 +368,7 @@ function App() {
                 )
                   .then((response) => {
                     if (!response.ok) {
-                      throw new Error(
-                        "Scoreboard refresh failed."
-                      );
+                      throw new Error("Scoreboard refresh failed.");
                     }
 
                     return response.json();
@@ -400,9 +400,7 @@ function App() {
               saveCache();
             }
           } catch {
-            console.error(
-              "Could not process WebSocket message."
-            );
+            console.error("Could not process WebSocket message.");
           }
         };
 
@@ -414,9 +412,7 @@ function App() {
           if (!active) return;
 
           setConnection(
-            navigator.onLine
-              ? "Reconnecting"
-              : "Offline"
+            navigator.onLine ? "Reconnecting" : "Offline"
           );
 
           scheduleReconnect();
@@ -489,7 +485,6 @@ function App() {
 
     function handleOnline() {
       if (!active) return;
-
       recoverConnection();
     }
 
@@ -555,7 +550,6 @@ function App() {
     setUser(null);
   }
 
-  // If token or user is missing, show login.
   if (!user || !token) {
     return (
       <main className="app">
@@ -609,16 +603,12 @@ function App() {
             <span
               className="live-dot"
               style={{
-                background: isCompleted
-                  ? "#64748b"
-                  : "#ef4444",
+                background: isCompleted ? "#64748b" : "#ef4444",
                 animation: isCompleted ? "none" : undefined,
               }}
             />
 
-            {isCompleted
-              ? "COMPLETED"
-              : connection.toUpperCase()}
+            {isCompleted ? "COMPLETED" : connection.toUpperCase()}
           </span>
         </div>
       </header>
@@ -644,9 +634,7 @@ function App() {
             <div className="match-banner">
               <div className="match-meta">
                 <span>
-                  {isCompleted
-                    ? "MATCH COMPLETED"
-                    : "LIVE MATCH"}
+                  {isCompleted ? "MATCH COMPLETED" : "LIVE MATCH"}
                 </span>
 
                 <span>
@@ -656,9 +644,7 @@ function App() {
 
               <div className="team-score">
                 <div>
-                  <div className="team-name">
-                    DEMO TEAM
-                  </div>
+                  <div className="team-name">DEMO TEAM</div>
 
                   <div className="score">
                     {currentScore
@@ -674,13 +660,9 @@ function App() {
                 <div className="vs">VS</div>
 
                 <div style={{ textAlign: "right" }}>
-                  <div className="team-name">
-                    OPPONENT
-                  </div>
+                  <div className="team-name">OPPONENT</div>
 
-                  <div className="score">
-                    Yet to bat
-                  </div>
+                  <div className="score">Yet to bat</div>
 
                   <div className="score-details">
                     Second innings
@@ -699,32 +681,23 @@ function App() {
 
             <div className="stat-grid">
               <div className="stat">
-                <div className="stat-label">
-                  Run Rate
-                </div>
-
+                <div className="stat-label">Run Rate</div>
                 <div className="stat-value">
                   {currentScore?.runRate?.toFixed(2) ?? "0.00"}
                 </div>
               </div>
 
               <div className="stat">
-                <div className="stat-label">
-                  Wickets
-                </div>
-
+                <div className="stat-label">Wickets</div>
                 <div className="stat-value">
                   {currentScore?.wickets ?? 0}
                 </div>
               </div>
 
               <div className="stat">
-                <div className="stat-label">
-                  Legal Balls
-                </div>
-
+                <div className="stat-label">Legal Balls</div>
                 <div className="stat-value">
-                  {currentScore?.legalBalls ?? 0}
+                  {legalBalls}
                 </div>
               </div>
             </div>
@@ -743,10 +716,7 @@ function App() {
               ) : (
                 <div className="ball-list">
                   {[...balls].reverse().map((ball) => (
-                    <div
-                      className="ball-item"
-                      key={ball.id}
-                    >
+                    <div className="ball-item" key={ball.id}>
                       <div className="ball-number">
                         {ball.wicket
                           ? "W"
@@ -779,9 +749,7 @@ function App() {
 
           <aside className="side-column">
             <div className="card">
-              <h2 className="card-title">
-                Match selection
-              </h2>
+              <h2 className="card-title">Match selection</h2>
 
               <div className="form-stack">
                 <select
@@ -801,10 +769,7 @@ function App() {
                   aria-label="Select match"
                 >
                   {matches.map((match) => (
-                    <option
-                      key={match.id}
-                      value={match.id}
-                    >
+                    <option key={match.id} value={match.id}>
                       {match.name} ({match.status})
                     </option>
                   ))}
@@ -823,9 +788,7 @@ function App() {
             <LeaderboardPanel matchId={matchId} />
 
             <div className="card">
-              <h2 className="card-title">
-                Account information
-              </h2>
+              <h2 className="card-title">Account information</h2>
 
               <div className="list-row">
                 <span>Name</span>
@@ -850,9 +813,7 @@ function App() {
                     REAL-TIME STATUS
                   </span>
 
-                  <h2 className="card-title">
-                    Live Connection
-                  </h2>
+                  <h2 className="card-title">Live Connection</h2>
                 </div>
 
                 <span
@@ -870,9 +831,7 @@ function App() {
               <div className="list-row">
                 <span>WebSocket</span>
                 <strong>
-                  {isCompleted
-                    ? "Stopped"
-                    : connection}
+                  {isCompleted ? "Stopped" : connection}
                 </strong>
               </div>
 

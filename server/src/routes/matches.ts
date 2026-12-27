@@ -17,6 +17,7 @@ import { broadcastChat } from "../websocket.js";
 const router = Router();
 
 const runningSimulations = new Set<string>();
+const chatRateLimits = new Map<string, number[]>();
 
 // Get all matches
 router.get("/", async (_req, res) => {
@@ -102,21 +103,16 @@ router.get("/:id/scoreboard", async (req, res) => {
         (ball) => ball.legalDelivery
       ).length;
 
-      const overs = Math.floor(legalBalls / 6);
-      const ballsInOver = legalBalls % 6;
-
-      const runRate =
-        legalBalls === 0
-          ? 0
-          : Number(((runs / legalBalls) * 6).toFixed(2));
-
       return {
         innings: inningsNumber,
         runs,
         wickets,
-        overs: `${overs}.${ballsInOver}`,
+        overs: `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`,
         legalBalls,
-        runRate,
+        runRate:
+          legalBalls === 0
+            ? 0
+            : Number(((runs / legalBalls) * 6).toFixed(2)),
       };
     });
 
@@ -335,9 +331,7 @@ async function runSimulation(matchId: string) {
   }
 }
 
-// Chat rate limiter
-const chatRateLimits = new Map<string, number[]>();
-
+// Chat validation
 const chatSchema = z.object({
   text: z.string().trim().min(1).max(500),
 });
@@ -367,12 +361,10 @@ router.post("/:id/chat", authenticateToken, async (req, res) => {
     const userId = req.user!.id;
     const now = Date.now();
 
-    // Keep only messages from the last 10 seconds.
     const recentMessages = (
       chatRateLimits.get(userId) ?? []
     ).filter((timestamp) => now - timestamp < 10_000);
 
-    // Maximum 5 messages per user in 10 seconds.
     if (recentMessages.length >= 5) {
       chatRateLimits.set(userId, recentMessages);
 
@@ -381,7 +373,6 @@ router.post("/:id/chat", authenticateToken, async (req, res) => {
       });
     }
 
-    // Reserve the slot BEFORE AI moderation.
     recentMessages.push(now);
     chatRateLimits.set(userId, recentMessages);
 
@@ -441,7 +432,55 @@ router.post("/:id/chat", authenticateToken, async (req, res) => {
   }
 });
 
-// Generate AI Match Summary
+// Build a summary without depending on Gemini.
+function createFallbackSummary(
+  matchName: string,
+  status: string,
+  innings: Array<{
+    innings: number;
+    runs: number;
+    wickets: number;
+    overs: string;
+    runRate: number;
+    boundaries: number;
+    extras: number;
+  }>,
+  keyMoments: Array<{
+    seq: number;
+    innings: number;
+    over: number;
+    runs: number;
+    wicket: boolean;
+    batter: string | null;
+    bowler: string | null;
+    commentary: string | null;
+  }>
+): string {
+  const inningsText = innings.map((item) => {
+    return `Innings ${item.innings}: ${item.runs}/${item.wickets} in ${item.overs} overs. Run rate: ${item.runRate}. Boundaries: ${item.boundaries}. Extras: ${item.extras}.`;
+  });
+
+  const momentsText = keyMoments.length
+    ? keyMoments.slice(-6).map((moment) => {
+        if (moment.wicket) {
+          return `Wicket: ${moment.batter ?? "Unknown batter"} dismissed by ${moment.bowler ?? "Unknown bowler"}. ${moment.commentary ?? ""}`;
+        }
+
+        return `${moment.batter ?? "Unknown batter"} scored ${moment.runs} runs. ${moment.commentary ?? ""}`;
+      })
+    : ["No major wickets or boundaries recorded yet."];
+
+  return [
+    `Match report: ${matchName}`,
+    `Match status: ${status}`,
+    ...inningsText,
+    "Key moments:",
+    ...momentsText,
+    "This is a live data-based summary. AI-generated commentary is temporarily unavailable.",
+  ].join("\n");
+}
+
+// Generate Match Summary
 router.get("/:id/summary", async (req, res) => {
   const matchId = String(req.params.id);
 
@@ -512,7 +551,6 @@ router.get("/:id/summary", async (req, res) => {
       };
     });
 
-    // Select actual wickets and boundaries as key moments.
     const keyMoments = balls
       .filter(
         (ball) =>
@@ -532,12 +570,31 @@ router.get("/:id/summary", async (req, res) => {
         commentary: ball.commentary,
       }));
 
-    const summary = await generateMatchSummary({
-      matchName: match.name,
-      status: match.status,
-      innings,
-      keyMoments,
-    });
+    let summary: string;
+    let aiGenerated = true;
+
+    try {
+      summary = await generateMatchSummary({
+        matchName: match.name,
+        status: match.status,
+        innings,
+        keyMoments,
+      });
+    } catch (aiError) {
+      aiGenerated = false;
+
+      console.error(
+        "AI summary unavailable; using fallback summary:",
+        aiError
+      );
+
+      summary = createFallbackSummary(
+        match.name,
+        match.status,
+        innings,
+        keyMoments
+      );
+    }
 
     return res.status(200).json({
       matchId,
@@ -545,13 +602,14 @@ router.get("/:id/summary", async (req, res) => {
       status: match.status,
       innings,
       summary,
+      aiGenerated,
       generatedAt: new Date().toISOString(),
     });
   } catch (error) {
     console.error("Match summary error:", error);
 
-    return res.status(503).json({
-      error: "Unable to generate match summary right now",
+    return res.status(500).json({
+      error: "Unable to generate match summary",
     });
   }
 });
@@ -619,7 +677,7 @@ router.post("/:id/ask", async (req, res) => {
           runRate:
             legalBalls === 0
               ? 0
-              : Number((runs / (legalBalls / 6)).toFixed(2)),
+              : Number(((runs / legalBalls) * 6).toFixed(2)),
         };
       })
     );
